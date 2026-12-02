@@ -6,7 +6,6 @@ You see a value only when the customer approves your request for it.
 This is the official Node library. Use it on your server to follow the whole journey:
 make a customer, send them to the vault, hear what happened, and ask to see a value.
 
-> **Beta.** This is version `1.0.0-beta`. The API and this library can change before `1.0.0`.
 > The library version is the same as the API version it was built for.
 
 ## Before you start
@@ -40,10 +39,8 @@ Words used in this guide:
 ## 1. Install and connect
 
 ```sh
-npm install @custodian-hq/vault-node@beta
+npm install @custodian-hq/vault-node
 ```
-
-The `@beta` part is needed because this version is a pre-release.
 
 Make one client for your whole app. Read the key from the environment.
 
