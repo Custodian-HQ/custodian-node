@@ -1,6 +1,6 @@
 {
   "name": "@custodian-hq/vault-node",
-  "version": "1.0.0-beta",
+  "version": "1.0.0",
   "description": "Node SDK for Custodian Data Vault",
   "license": "MIT",
   "homepage": "https://thecustodian.io/business",
