@@ -7,6 +7,8 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 32 << 20;
 const MAX_ERROR_BYTES = 64 << 10;
 const MAX_RAW_MESSAGE = 200;
+// A longer setTimeout fires after 1 ms.
+const MAX_TIMER_MS = 2 ** 31 - 1;
 /** The `type` of an error the SDK makes itself. Not exported from the package. */
 export const API_ERROR_TYPE = 'api_error';
 
@@ -31,6 +33,8 @@ export class APIError extends Error {
     message: string,
     readonly requestId: string = '',
     readonly param: string = '',
+    /** Seconds to wait before you try again. Set only on a 429 that carries Retry-After. */
+    readonly retryAfter?: number,
   ) {
     super(message);
     this.name = 'APIError';
@@ -51,12 +55,12 @@ export class Client {
   constructor(apiKey: string, options: ClientOptions = {}) {
     if (apiKey.trim() === '') throw new Error('custodian: no API key was given. Pass your API key to the client');
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new Error('custodian: timeoutMs must be 0 or more');
-    this.#apiKey = apiKey;
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new Error('custodian: timeoutMs must be a finite number, 0 or more');
+    this.#apiKey = apiKey.trim();
     this.#baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
     checkBaseUrl(this.#baseUrl, options.allowInsecureHttp === true);
     this.#fetch = options.fetch ?? fetch;
-    this.#timeoutMs = timeoutMs;
+    this.#timeoutMs = Math.min(timeoutMs, MAX_TIMER_MS);
   }
 
   /** Sends a request. A POST gets an Idempotency-Key, so a retry cannot repeat the action. */
@@ -92,7 +96,7 @@ export class Client {
     if (limit.signal) init.signal = limit.signal;
     try {
       const response = await this.#fetch(this.#baseUrl + path, { ...init, redirect: 'manual' });
-      if (!response.ok) throw parseError(response.status, (await readBody(response, MAX_ERROR_BYTES)).text);
+      if (!response.ok) throw parseError(response.status, (await readBody(response, MAX_ERROR_BYTES)).text, response.headers);
       return await handle(response);
     } finally {
       limit.stop();
@@ -141,14 +145,22 @@ async function readBody(response: Response, limit: number): Promise<{ text: stri
   return { text: Buffer.concat(parts).toString('utf8'), truncated };
 }
 
-function parseError(status: number, text: string): APIError {
+/** Retry-After as whole seconds, as the spec says. Only a 429 can carry it. A huge value is capped at a day. */
+function retryAfterSeconds(status: number, headers: Headers): number | undefined {
+  const raw = headers.get('retry-after')?.split(',')[0]?.trim();
+  if (status !== 429 || !raw || !/^\d+$/.test(raw)) return undefined;
+  return Math.min(Number(raw), 86_400);
+}
+
+function parseError(status: number, text: string, headers: Headers): APIError {
+  const retryAfter = retryAfterSeconds(status, headers);
   try {
     const parsed = JSON.parse(text) as { error?: { type?: string; code?: string; message?: string; request_id?: string; param?: string } };
     const e = parsed.error;
-    if (e?.code) return new APIError(status, e.type ?? API_ERROR_TYPE, e.code, e.message ?? '', e.request_id, e.param);
+    if (e?.code) return new APIError(status, e.type ?? API_ERROR_TYPE, e.code, e.message ?? '', e.request_id, e.param, retryAfter);
   } catch {
     // not JSON: fall through
   }
   const message = text.trim();
-  return new APIError(status, API_ERROR_TYPE, 'unparsed_error', message.length > MAX_RAW_MESSAGE ? `${message.slice(0, MAX_RAW_MESSAGE)}...` : message);
+  return new APIError(status, API_ERROR_TYPE, 'unparsed_error', message.length > MAX_RAW_MESSAGE ? `${message.slice(0, MAX_RAW_MESSAGE)}...` : message, '', '', retryAfter);
 }

@@ -23,5 +23,5 @@ export {
   isWebhookEndpointStatus,
   type Open,
 } from './enums.js';
-export type { AuditEvent, AuditEventParams, ByteRange, CustomerRecord, DisclosedFile, KeySummary, RecordPage, CreateDisclosureParams, CreateSessionParams, Customer, CustomerPage, CustomerResetEvent, CustomerResetRequestedEvent, Disclosure, DisclosurePage, Key, RegisteredDisclosureKey, ResetInitiatedBy, Session, Template, Usage, WebhookDelivery, WebhookEndpoint } from './custodian.js';
+export type { AuditEvent, AuditEventList, AuditEventParams, DisclosureKeyList, ByteRange, CustomerRecord, DisclosedFile, KeySummary, RecordPage, CreateDisclosureParams, CreateSessionParams, Customer, CustomerPage, CustomerResetEvent, CustomerResetRequestedEvent, Disclosure, DisclosurePage, Key, RegisteredDisclosureKey, ResetInitiatedBy, Session, Template, Usage, WebhookDelivery, WebhookEndpoint } from './custodian.js';
 export { DEFAULT_TOLERANCE_SECONDS, EVENT_CUSTOMER_SIGN_IN_LIMIT_REACHED, SIGNATURE_HEADER, WebhookError, constructEvent, customerSignInLimitReached, verify, type CustomerSignInLimitReached, type VerifyOptions, type WebhookEvent } from './webhook.js';

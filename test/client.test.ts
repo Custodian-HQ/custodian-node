@@ -28,6 +28,14 @@ async function serve(handler: http.RequestListener): Promise<string> {
 }
 
 describe('Client', () => {
+  it('trims the key, and keeps a very long timeout from firing at once', async () => {
+    const seen: http.IncomingHttpHeaders[] = [];
+    const baseUrl = await serve((req, res) => { seen.push(req.headers); res.end('{}'); });
+    const client = new Client('cdv_test_key\n', { baseUrl, timeoutMs: 3_000_000_000 });
+    await client.request('GET', '/me');
+    expect(seen[0]?.authorization).toBe('Bearer cdv_test_key');
+  });
+
   it('sends the key, and an idempotency key on POST only', async () => {
     const seen: http.IncomingHttpHeaders[] = [];
     const baseUrl = await serve((req, res) => { seen.push(req.headers); res.end('{"ok":true}'); });
@@ -50,6 +58,30 @@ describe('Client', () => {
     const error = await new Client('k', { baseUrl }).request('GET', '/customers/x').catch((e: unknown) => e);
     expect(error).toBeInstanceOf(APIError);
     expect(error).toMatchObject({ status: 404, code: 'customer_not_found', requestId: 'abc' });
+  });
+
+  it('reads Retry-After on a 429 only, as whole seconds, at most a day', async () => {
+    const cases: [number, string | undefined, string, number | undefined][] = [
+      [429, '30', '{"error":{"code":"rate_limited","message":"Slow down."}}', 30],
+      [429, '30', 'busy', 30],
+      [429, undefined, '{"error":{"code":"busy","message":"Busy."}}', undefined],
+      [429, 'Wed, 21 Oct 2026 07:28:00 GMT', '{"error":{"code":"rate_limited","message":"x"}}', undefined],
+      [429, '99999999999', '{"error":{"code":"rate_limited","message":"x"}}', 86_400],
+      [429, '0', '{"error":{"code":"rate_limited","message":"x"}}', 0],
+      [429, '30, 30', '{"error":{"code":"rate_limited","message":"x"}}', 30],
+      [503, '120', '{"error":{"code":"down","message":"x"}}', undefined],
+    ];
+    for (const [status, header, body, want] of cases) {
+      const baseUrl = await serve((_req, res) => {
+        if (header) res.setHeader('Retry-After', header);
+        res.writeHead(status).end(body);
+      });
+      const error = await new Client('k', { baseUrl }).request('GET', '/x').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(APIError);
+      expect((error as APIError).retryAfter, `${status} ${header}`).toBe(want);
+      await new Promise<void>((done) => server!.close(() => done()));
+      server = undefined;
+    }
   });
 
   it('still gives an APIError when the body is not JSON', async () => {

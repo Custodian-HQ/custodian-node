@@ -139,12 +139,41 @@ describe('customers.createNamed', () => {
   });
 });
 
+describe('page fields of the spec', () => {
+  const answer = (body: unknown): typeof fetch => async () => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+
+  it('disclosureKeys.list gives grace_hours with the keys', async () => {
+    const list = await withFetch(answer({ data: [{ id: 'dk_1', name: 'Key' }], grace_hours: 72 })).disclosureKeys.list();
+    expect(list.grace_hours).toBe(72);
+    expect(list.data[0]?.id).toBe('dk_1');
+  });
+
+  it('auditEvents gives the total of all pages', async () => {
+    const list = await withFetch(answer({ data: [{ id: 1, type: 'x', occurred_at: 't' }], total: 412 })).auditEvents({ limit: 1 });
+    expect(list.total).toBe(412);
+    expect(list.data).toHaveLength(1);
+  });
+
+  it('sends the q filter of disclosures and the status filter of deliveries', async () => {
+    const urls: string[] = [];
+    const c = withFetch(async (input) => {
+      urls.push(String(input));
+      return new Response('{"data":[]}', { status: 200 });
+    });
+    await c.disclosures.list({ q: 'cus_1' });
+    await c.webhookDeliveries.list({ status: 'failed' });
+    expect(urls.map((u) => new URL(u).search)).toEqual(['?q=cus_1', '?status=failed']);
+  });
+});
+
 describe('audit events', () => {
   it('carry every field of the spec', async () => {
     const body = { data: [{ id: 7, type: 'business.suspended', occurred_at: '2026-10-29T10:00:00Z', staff: true }, { id: 8, type: 'api_key.created', occurred_at: '2026-10-29T11:00:00Z', user: 'usr_1', user_email: 'a@example.com', api_key_label: 'cdv_test_Qa7x…m2Lp', livemode: false, api_key: 'key_1' }], total: 2 };
     const fetchStub: typeof fetch = async () => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
     const c = withFetch(fetchStub);
-    const [staff, api] = await c.auditEvents();
+    const page = await c.auditEvents();
+    expect(page.total).toBe(2);
+    const [staff, api] = page.data;
     expect(staff?.staff).toBe(true);
     expect(staff?.user_email).toBeUndefined();
     expect(api?.user_email).toBe('a@example.com');
@@ -222,6 +251,14 @@ describe('the fields of the spec that a call gives back', () => {
     const session = await c.sessions.create({ customer: 'cus_1', purpose: 'entry', return_url: 'https://a.example/x', state: 's' });
     expect(session.secret_not_replayable).toBe(true);
     expect(session.url).toBeUndefined();
+  });
+});
+
+describe('empty filters', () => {
+  it('are refused, so they cannot turn into a list of everything', () => {
+    const c = new Custodian('k', { fetch: () => { throw new Error('a request was sent'); } } as never);
+    expect(() => c.customers.list({ external_ref: '' })).toThrow(/external_ref/);
+    expect(() => c.records.list({ customer: '' })).toThrow(/customer/);
   });
 });
 

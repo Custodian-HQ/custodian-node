@@ -30,7 +30,7 @@ function hkdfExtract(salt: Buffer, ikm: Buffer): Buffer {
 function hkdfExpand(prk: Buffer, info: Buffer, length: number): Buffer {
   const blocks: Buffer[] = [];
   let previous: Buffer = Buffer.alloc(0);
-  for (let i = 1; Buffer.concat(blocks).length < length; i++) {
+  for (let i = 1; blocks.length * 32 < length; i++) {
     previous = crypto.createHmac('sha256', prk).update(Buffer.concat([previous, info, Buffer.from([i])])).digest();
     blocks.push(previous);
   }

@@ -3,6 +3,21 @@
   "version": "1.0.0-beta",
   "description": "Node SDK for Custodian Data Vault",
   "license": "MIT",
+  "homepage": "https://thecustodian.io/business",
+  "bugs": {
+    "url": "https://github.com/Custodian-HQ/custodian-node/issues"
+  },
+  "keywords": [
+    "custodian",
+    "custodian data vault",
+    "customer data",
+    "sensitive data",
+    "encryption",
+    "end-to-end encryption",
+    "zero-knowledge",
+    "vault",
+    "sdk"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Custodian-HQ/custodian-node.git"
@@ -25,6 +40,7 @@
     "dist"
   ],
   "scripts": {
+    "prebuild": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
