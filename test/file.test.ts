@@ -112,6 +112,16 @@ describe('the file stream fixture', () => {
     expect(got.biggest).toBeLessThanOrEqual(c.chunk_size);
   });
 
+  it.each([1, 70, 71, 1024 + 16, 1024 + 16 + 70, 100000])('opens the same bytes from pieces of %i bytes and leaves the input unchanged', async (size) => {
+    const c = fs_.cases[0]!;
+    const plain = streamPlaintext(c.plaintext_seed, c.plaintext_bytes);
+    const stream = c.stream_hex ? Buffer.from(c.stream_hex, 'hex') : sealCase(c, plain);
+    const before = Buffer.from(stream);
+    const got = await readStream(key, aad, pieces(stream, size));
+    expect(got.plain.equals(plain)).toBe(true);
+    expect(stream.equals(before)).toBe(true);
+  });
+
   it('refuses every change in the fixture for the right reason', async () => {
     expect(fs_.must_fail.length).toBeGreaterThanOrEqual(20);
     for (const f of fs_.must_fail) {
@@ -345,6 +355,19 @@ describe('downloadFile and receiveFile', () => {
     expect(key.equals(Buffer.alloc(32))).toBe(true);
     expect(o.files).toEqual({});
     expect(await Promise.race([read, new Promise((done) => setTimeout(() => done('pending'), 1000))])).not.toBe('pending');
+  });
+
+  it('frees the download when the file is refused before it starts', async () => {
+    let signal: AbortSignal | undefined;
+    let bodyCancelled = false;
+    const body = new ReadableStream<Uint8Array>({ pull: (c) => c.enqueue(sealed), cancel: () => void (bodyCancelled = true) });
+    const c = new Custodian('k', { fetch: async (_input, init) => { signal = init?.signal ?? undefined; return new Response(body, { status: 200 }); } });
+    const o = opened();
+    o.files['passport']!.key.fill(0);
+    const stream = await receiveFile(c, o, 'passport');
+    expect(await codeOf(() => collect(stream))).toBe('key_cleared');
+    expect(signal?.aborted).toBe(true);
+    expect(bodyCancelled).toBe(true);
   });
 
   it('also aborts the download when the caller aborts', async () => {

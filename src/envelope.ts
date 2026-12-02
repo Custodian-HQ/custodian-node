@@ -211,9 +211,9 @@ export function openEnvelope(raw: string | Buffer | Record<string, unknown>, wan
   }
   if (!signed) throw new EnvelopeError('signature', 'the signature does not check');
 
-  // Key names are ASCII, so sorting the strings sorts their bytes.
-  const names = [...want.keys, ...(want.files ?? [])].sort();
-  const aad = Buffer.concat([head(4, names.length), ...names.map(text)]);
+  // Sorted by UTF-8 bytes, not by UTF-16 units, so a name outside ASCII still sorts as the sealer sorts it.
+  const names = [...want.keys, ...(want.files ?? [])].map((n) => Buffer.from(n, 'utf8')).sort(Buffer.compare);
+  const aad = Buffer.concat([head(4, names.length), ...names.map((n) => Buffer.concat([head(3, n.length), n]))]);
   const info = Buffer.concat([INFO_LABEL, Buffer.from([0]), Buffer.from(w['business_id'] as string), Buffer.from([0]), Buffer.from(w['request_id'] as string), Buffer.from([0]), Buffer.from(rk)]);
   let plain: Buffer;
   try {

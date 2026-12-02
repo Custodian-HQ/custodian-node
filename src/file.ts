@@ -57,6 +57,14 @@ class Input {
     }
   }
   take(n: number): Buffer {
+    const first = this.#parts[0];
+    // Nothing is written to what `take` returns, so a piece that holds all n bytes needs no copy.
+    if (first && first.length >= n) {
+      this.#parts[0] = first.subarray(n);
+      if (first.length === n) this.#parts.shift();
+      this.length -= n;
+      return first.subarray(0, n);
+    }
     const out = Buffer.allocUnsafe(n);
     let at = 0;
     while (at < n) {
@@ -115,7 +123,7 @@ export async function* openStream(fileKey: Buffer, aad: Buffer, ciphertext: Asyn
   try {
     await input.fill(HEADER_SIZE);
     if (input.length < HEADER_SIZE) throw new FileError('format', 'the file is shorter than its header');
-    const header = input.take(HEADER_SIZE);
+    const header = Buffer.from(input.take(HEADER_SIZE));
     const size = header.readUInt32BE(11);
     if (header[0] !== 0x01 || header[1] !== 0x01 || (header[2]! & ~FLAG_ZSTD) !== 0 || size < MIN_CHUNK || size > MAX_CHUNK) {
       throw new FileError('format', 'the file is not a stream of version 1');
@@ -289,6 +297,9 @@ export async function receiveFile(custodian: Custodian, opened: Opened, name: st
           } else controller.enqueue(next.value);
         } catch (error) {
           discard();
+          // A refusal before the stream starts (such as a cleared key) must still free the download.
+          abort.abort();
+          await reader.cancel().catch(() => undefined);
           if (!cancelled) controller.error(error);
         }
       },

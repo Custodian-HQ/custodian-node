@@ -193,6 +193,18 @@ function enc(segment: string): string {
   return encodeURIComponent(segment);
 }
 
+/** One page of the audit log. `total` counts all events that match the filters, not only this page. */
+export interface AuditEventList {
+  data: AuditEvent[];
+  total: number;
+}
+
+/** The disclosure keys, and how many hours a replaced key keeps working. */
+export interface DisclosureKeyList {
+  data: RegisteredDisclosureKey[];
+  grace_hours: number;
+}
+
 async function listData<T>(client: Client, path: string): Promise<T[]> {
   return (await client.request<{ data: T[] }>('GET', path)).data;
 }
@@ -299,8 +311,11 @@ export class Custodian {
      */
     reset: (id: string, params: { return_url: string; state: string }, options?: RequestOptions): Promise<Session> =>
       this.#client.request('POST', `/customers/${enc(id)}/reset`, params, options),
-    list: (params: { limit?: number; starting_after?: string; external_ref?: string; state?: CustomerState } = {}): Promise<CustomerPage> =>
-      this.#client.request('GET', '/customers' + query(params)),
+    list: (params: { limit?: number; starting_after?: string; external_ref?: string; state?: CustomerState } = {}): Promise<CustomerPage> => {
+      // An empty filter would be dropped and list every customer.
+      if (params.external_ref === '') throw new Error('custodian: external_ref must not be empty');
+      return this.#client.request('GET', '/customers' + query(params));
+    },
   };
 
   readonly sessions = {
@@ -312,7 +327,10 @@ export class Custodian {
 
   readonly records = {
     /** Lists a customer's records, newest first: tokens and key names, never values. */
-    list: (params: { customer: string; limit?: number; starting_after?: string }): Promise<RecordPage> => this.#client.request('GET', '/records' + query(params)),
+    list: (params: { customer: string; limit?: number; starting_after?: string }): Promise<RecordPage> => {
+      if (params.customer === '') throw new Error('custodian: customer must not be empty');
+      return this.#client.request('GET', '/records' + query(params));
+    },
     get: (token: string): Promise<CustomerRecord> => this.#client.request('GET', `/records/${enc(token)}`),
   };
 
@@ -328,14 +346,14 @@ export class Custodian {
 
   /** Keys are registered and retired in the Console, where a member confirms with a code. This API cannot change them. */
   readonly disclosureKeys = {
-    list: (): Promise<RegisteredDisclosureKey[]> => listData(this.#client, '/disclosure-keys'),
+    list: (): Promise<DisclosureKeyList> => this.#client.request('GET', '/disclosure-keys'),
   };
 
   readonly disclosures = {
     /** Asks one customer to let you see named keys. Then start a session with the `approve` purpose and this id. */
     create: (params: CreateDisclosureParams, options?: RequestOptions): Promise<Disclosure> => this.#client.request('POST', '/disclosures', params, options),
     get: (id: string): Promise<Disclosure> => this.#client.request('GET', `/disclosures/${enc(id)}`),
-    list: (params: { status?: DisclosureStatus; limit?: number; starting_after?: string } = {}): Promise<DisclosurePage> =>
+    list: (params: { status?: DisclosureStatus; q?: string; limit?: number; starting_after?: string } = {}): Promise<DisclosurePage> =>
       this.#client.request('GET', '/disclosures' + query(params)),
     cancel: (id: string): Promise<Disclosure> => this.#client.request('POST', `/disclosures/${enc(id)}/cancel`),
     /** Fetches the sealed values of an approved request, as the vault sent them. Open it with `openEnvelope`, then `acknowledge`. You have 15 minutes. */
@@ -358,7 +376,7 @@ export class Custodian {
         response = await this.#client.stream(`/disclosures/${enc(id)}/files/${enc(key)}`, headers, options.signal ? { signal: options.signal } : {});
       } catch (error) {
         if (error instanceof APIError && error.code === 'file_replaced') {
-          throw new APIError(error.status, error.type, error.code, 'the customer replaced or removed this file after they approved it. Ask the customer to approve again', error.requestId);
+          throw new APIError(error.status, error.type, error.code, 'the customer replaced or removed this file after they approved it. Ask the customer to approve again', error.requestId, error.param, error.retryAfter);
         }
         throw error;
       }
@@ -384,9 +402,10 @@ export class Custodian {
   };
 
   readonly webhookDeliveries = {
-    list: (params: { endpoint?: string; limit?: number; starting_after?: number } = {}): Promise<WebhookDelivery[]> =>
+    list: (params: { endpoint?: string; status?: 'pending' | 'retrying' | 'delivered' | 'failed'; limit?: number; starting_after?: number } = {}): Promise<WebhookDelivery[]> =>
       listData(this.#client, '/webhook-deliveries' + query(params)),
     retry: async (id: number): Promise<void> => {
+      if (!Number.isSafeInteger(id) || id <= 0) throw new Error('custodian: a delivery id must be a positive integer');
       await this.#client.request('POST', `/webhook-deliveries/${id}/retry`);
     },
   };
@@ -397,6 +416,6 @@ export class Custodian {
   }
 
   /** The audit log, newest first. Every filter is optional. `from` and `to` are RFC 3339 times; `q` is up to 100 characters. */
-  auditEvents = async (params: AuditEventParams = {}): Promise<AuditEvent[]> =>
-    listData<AuditEvent>(this.#client, '/audit-events' + query(params));
+  auditEvents = async (params: AuditEventParams = {}): Promise<AuditEventList> =>
+    this.#client.request('GET', '/audit-events' + query(params));
 }

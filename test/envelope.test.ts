@@ -80,6 +80,9 @@ describe.each(cases)('the envelope the browser sealed for $suite', (c) => {
     expect(codeOf(() => openEnvelope('{', expected(c)))).toBe('format');
     expect(codeOf(() => openEnvelope('[]', expected(c)))).toBe('format');
     expect(codeOf(() => openEnvelope(JSON.stringify(c.envelope), expected(c)))).toBe('opened');
+    const text = JSON.stringify(c.envelope);
+    expect(codeOf(() => openEnvelope(`${text}\n `, expected(c)))).toBe('opened');
+    for (const extra of ['x', '{}', text]) expect(codeOf(() => openEnvelope(Buffer.from(text + extra), expected(c))), extra).toBe('format');
   });
 });
 

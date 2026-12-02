@@ -1,6 +1,6 @@
 # Custodian Data Vault: Node SDK
 
-Custodian Data Vault lets your business keep sensitive data for your customers, so that **only the customer holds the key**.
+[Custodian Data Vault](https://thecustodian.io/business) lets your business keep sensitive data for your customers, so that **only the customer holds the key**.
 You see a value only when the customer approves your request for it.
 
 This is the official Node library. Use it on your server to follow the whole journey:
@@ -358,7 +358,7 @@ await custodian.disclosures.acknowledge(request.id);
 
 ## 9. Handle errors
 
-Every failed API call throws an `APIError`.
+Every call that the vault answers with an error throws an `APIError`.
 
 ```ts
 import { APIError } from '@custodian-hq/vault-node';
@@ -375,6 +375,8 @@ try {
 ```
 
 Give the `requestId` to support if you need help.
+
+On a rate-limit `429` the API sends `Retry-After`. It is in `error.retryAfter`, in seconds (at most 86400). It is `undefined` for every other error, and for a `429` without the header (for example `busy` on a file download).
 
 Some errors come from the library, not from the API. They are an `APIError` too:
 
@@ -394,8 +396,10 @@ throws the error of that signal (`AbortError`, unless you gave another reason).
 const usage = await custodian.usage(); // this month so far
 console.log(usage.customers, usage.new_customers_7d, usage.pending_disclosures);
 
-const events = await custodian.auditEvents({ type: 'api_key.created', actor: 'api_key', limit: 50 });
+const { data: events, total } = await custodian.auditEvents({ type: 'api_key.created', actor: 'api_key', limit: 50 });
 ```
+
+The audit log keeps the events of the last `audit_retention_days` of your plan. Older events are deleted and are not listed.
 
 `usage` also takes `from` and `to` (RFC 3339 times). `auditEvents` takes these filters. All are optional.
 
@@ -408,8 +412,11 @@ const events = await custodian.auditEvents({ type: 'api_key.created', actor: 'ap
 | `from`, `to` | Events at or after `from`, and before `to`. RFC 3339 times. |
 | `q` | Matches a member's email, a key id, or text in the event. Up to 100 characters. |
 
-The list calls give you the array of items. They do not give the page fields the API also sends: the `total` of the audit log
-(how many events match in all) and `grace_hours` of `disclosureKeys.list`. Call the API yourself if you need them.
+`auditEvents` gives `{ data, total }`. `total` is how many events match the filters in all, not only on this page.
+`disclosures.list` also takes `q` (part of a request id or a customer id, up to 64 characters), and `webhookDeliveries.list` takes
+`status` (`pending`, `retrying`, `delivered` or `failed`).
+
+`disclosureKeys.list` gives `{ data, grace_hours }`. `grace_hours` is how many hours a replaced key keeps working.
 
 Other fields you can read:
 
@@ -421,6 +428,7 @@ Other fields you can read:
 
 ## More help
 
+- [Custodian Data Vault](https://thecustodian.io/business): what it is, how it works and plans
 - [Documentation](https://docs.thecustodian.io)
 - [Quickstart](https://docs.thecustodian.io/get-started/quickstart/)
 - [Sessions](https://docs.thecustodian.io/developer/sessions/)
