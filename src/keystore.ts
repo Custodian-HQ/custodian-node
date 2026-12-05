@@ -1,4 +1,5 @@
 // Keeps each customer's vault-sign public key from the customer.enrolled webhook, and opens envelopes against it.
+import { parseSignKey, SignKeyError } from './hybridsig.js';
 import { decodeBase64Url } from './base64url.js';
 import { openEnvelope, type Expected, type Opened } from './envelope.js';
 import { EVENT_CUSTOMER_DELETED, EVENT_CUSTOMER_ENROLLED, EVENT_CUSTOMER_RESET } from './webhook.js';
@@ -105,7 +106,11 @@ export async function observe(store: KeyStore, event: { type: string; data: { ob
   if (event.type === EVENT_CUSTOMER_ENROLLED) {
     const key = object && typeof object.id === 'string' && object.id !== '' && typeof object.vault_sign_key === 'string' && object.vault_sign_key !== '' ? decodeBase64Url(object.vault_sign_key) : undefined;
     if (!object || typeof object.id !== 'string' || !key) throw new KeyStoreError('format', 'the customer.enrolled event does not hold an id and a key');
-    if (key.length !== 32) throw new KeyStoreError('format', 'the signing key is not 32 bytes');
+    try {
+      parseSignKey(key);
+    } catch (error) {
+      throw error instanceof SignKeyError ? new KeyStoreError('format', error.message) : error;
+    }
     // A second event can store a key between our read and our write. With `putIfAbsent` we read again and compare.
     for (let attempt = 0; attempt < 3; attempt++) {
       const held = await store.get(object.id);

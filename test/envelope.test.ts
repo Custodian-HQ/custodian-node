@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { fixture } from './fixture.js';
-import { EnvelopeError, fingerprint, generateKey, hybridSupported, openEnvelope, SUITE_CLASSIC, SUITE_HYBRID, type Expected } from '../src/index.js';
+import { EnvelopeError, fingerprint, generateKey, openEnvelope, SUITE_HYBRID, type Expected } from '../src/index.js';
 
 interface Case {
   name: string;
-  suite: typeof SUITE_CLASSIC | typeof SUITE_HYBRID;
+  suite: typeof SUITE_HYBRID;
   business_private_key_hex: string;
   business_public_key_hex: string;
   rk: string;
@@ -40,16 +40,13 @@ function codeOf(run: () => unknown): string {
 
 // The fixture comes from custodian-device-crypto, where the browser code made it. This reader was written separately.
 describe.each(cases)('the envelope the browser sealed for $suite', (c) => {
-  const supported = c.suite !== SUITE_HYBRID || hybridSupported;
-  const it_ = supported ? it : it.skip;
-
-  it_('opens, and gives back exactly the approved values', () => {
+  it('opens, and gives back exactly the approved values', () => {
     const got = openEnvelope(c.envelope, expected(c));
     const files = Object.fromEntries(Object.entries(c.file_grants ?? {}).map(([name, g]) => [name, { fileId: g.file_id, key: Buffer.from(g.key_hex, 'hex') }]));
     expect(got).toEqual({ requestId: c.request_id, businessId: c.business_id, customerId: c.customer_id, record: c.record, approvedAt: c.approved_at, fields: c.fields, files });
   });
 
-  it_('refuses every change in the fixture for the right reason', () => {
+  it('refuses every change in the fixture for the right reason', () => {
     expect(c.refuse.length).toBeGreaterThanOrEqual(10);
     for (const r of c.refuse) {
       const want = expected(c);
@@ -64,8 +61,8 @@ describe.each(cases)('the envelope the browser sealed for $suite', (c) => {
     }
   });
 
-  it_('names the business key and refuses a seal to a substituted key or an old version', () => {
-    const own = generateKey(c.suite);
+  it('names the business key and refuses a seal to a substituted key or an old version', () => {
+    const own = generateKey();
     expect(fingerprint(c.suite, Buffer.from(c.business_public_key_hex, 'hex'))).toBe(c.rk);
     const swapped = c.refuse.find((r) => r.name === 'sealed to a key that is not the business key');
     const old = c.refuse.find((r) => r.name === 'a version that is not 2');
@@ -74,8 +71,8 @@ describe.each(cases)('the envelope the browser sealed for $suite', (c) => {
     expect(codeOf(() => openEnvelope(c.envelope, { ...expected(c), privateKey: own.privateKey }))).toBe('signature');
   });
 
-  it_('refuses another private key and text that is not an envelope', () => {
-    const other = generateKey(c.suite);
+  it('refuses another private key and text that is not an envelope', () => {
+    const other = generateKey();
     expect(codeOf(() => openEnvelope(c.envelope, { ...expected(c), privateKey: other.privateKey }))).toBe('signature');
     expect(codeOf(() => openEnvelope('{', expected(c)))).toBe('format');
     expect(codeOf(() => openEnvelope('[]', expected(c)))).toBe('format');
@@ -88,11 +85,11 @@ describe.each(cases)('the envelope the browser sealed for $suite', (c) => {
 
 describe('the fixture', () => {
   it('has a mixed case and a file-only case', () => {
-    expect(cases.map((c) => c.name)).toEqual(expect.arrayContaining(['xwing-mixed', 'x25519-files-only']));
+    expect(cases.map((c) => c.name)).toEqual(expect.arrayContaining(['xwing-mixed', 'xwing-files-only']));
   });
 
   it('refuses files when none were asked for', () => {
-    const c = cases.find((x) => x.name === 'x25519-files-only')!;
+    const c = cases.find((x) => x.name === 'xwing-files-only')!;
     // With no file names the AAD changes, so the seal itself refuses: still a payload error.
     expect(codeOf(() => openEnvelope(c.envelope, { ...expected(c), files: [] }))).toBe('payload');
   });

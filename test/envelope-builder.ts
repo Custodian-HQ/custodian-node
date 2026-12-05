@@ -1,8 +1,33 @@
-// Builds a signed envelope in test code (classic suite), so a test can change one part and keep the signature good.
+// Builds a signed envelope in test code (X-Wing suite, hybrid signature), so a test can change one part and keep the signature good.
 import crypto from 'node:crypto';
-import { fingerprint, SUITE_CLASSIC, type Sealed } from '../src/disclosure.js';
+import { fingerprint, SUITE_HYBRID, type Sealed } from '../src/disclosure.js';
 import type { Expected } from '../src/envelope.js';
-import { dhkemX25519, setupReceiver, x25519PublicKey } from '../src/hpke.js';
+import { setupReceiver, xwing } from '../src/hpke.js';
+
+const SPKI_X25519 = Buffer.from('302a300506032b656e032100', 'hex');
+const XWING_LABEL = Buffer.from('5c2e2f2f5e5c', 'hex');
+const SIGN_CONTEXT = Buffer.from('cdv/v1/hybrid-sig');
+const SIGNATURE_LABEL = Buffer.from('cdv/v1/sig-disclosure');
+
+export interface HybridKeys {
+  ed: crypto.KeyPairKeyObjectResult;
+  pq: crypto.KeyPairKeyObjectResult;
+  /** The 1,985-byte public key: id, Ed25519 key, ML-DSA-65 key. */
+  publicKey: Buffer;
+}
+export function hybridKeys(): HybridKeys {
+  const ed = crypto.generateKeyPairSync('ed25519');
+  const pq = crypto.generateKeyPairSync('ml-dsa-65');
+  const publicKey = Buffer.concat([Buffer.from([1]), ed.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32), pq.publicKey.export({ format: 'raw-public' })]);
+  return { ed, pq, publicKey };
+}
+/** Signs `label 0x00 id 0x00 statement` with both keys. `id` is the algorithm id inside the signed bytes and in front of the signature. */
+export function signHybrid(keys: HybridKeys, statement: Buffer, id = 1, context: Buffer = SIGN_CONTEXT): Buffer {
+  const message = Buffer.concat([SIGNATURE_LABEL, Buffer.from([0, id, 0]), statement]);
+  const edSig = crypto.sign(null, message, keys.ed.privateKey);
+  const pqSig = crypto.sign(null, message, { key: keys.pq.privateKey, context });
+  return Buffer.concat([Buffer.from([id]), edSig, pqSig]);
+}
 
 export const head = (major: number, n: number): Buffer => {
   if (n < 24) return Buffer.from([(major << 5) | n]);
@@ -32,6 +57,8 @@ export interface Built {
   /** The envelope as the vault sends it. */
   envelope: Record<string, string | number>;
   want: Expected;
+  statement: Buffer;
+  signKeys: HybridKeys;
   /** The sealed message alone, for tests of `open`. */
   sealed: Sealed;
 }
@@ -52,17 +79,24 @@ export function build(options: BuildOptions = {}): Built {
   const keys = options.keys ?? { name: 'Amina' };
   const files = options.files ?? {};
   const receiver = crypto.randomBytes(32);
-  const sender = crypto.randomBytes(32);
-  const signing = crypto.generateKeyPairSync('ed25519');
-  const signKey = signing.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+  const signKeys = hybridKeys();
+  const signKey = signKeys.publicKey;
 
   const names = [...Object.keys(keys), ...Object.keys(files)].sort();
   const aad = Buffer.concat([head(4, names.length), ...names.map(text)]);
-  const rk = fingerprint(SUITE_CLASSIC, x25519PublicKey(receiver));
+  const receiverPublic = xwing.publicKey(receiver);
+  const rk = fingerprint(SUITE_HYBRID, receiverPublic);
   const info = Buffer.concat([Buffer.from('cdv/v1/disclosure'), Buffer.from([0]), Buffer.from(ids.businessId), Buffer.from([0]), Buffer.from(ids.requestId), Buffer.from([0]), Buffer.from(rk)]);
-  const enc = x25519PublicKey(sender);
-  // The receiver's shared secret is the sender's: the DH is symmetric. So the receiver code gives the key schedule for the seal.
-  const hpke = setupReceiver(dhkemX25519, 2, receiver, enc, info);
+
+  // X-Wing encapsulation, done here with Node's own ML-KEM and X25519. The key schedule then runs on that shared secret.
+  const mlkem = crypto.encapsulate(crypto.createPublicKey({ key: receiverPublic.subarray(0, 1184), format: 'raw-public', asymmetricKeyType: 'ml-kem-768' }));
+  const ephemeral = crypto.generateKeyPairSync('x25519');
+  const ctX25519 = ephemeral.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+  const pkX25519 = receiverPublic.subarray(1184);
+  const ssX25519 = crypto.diffieHellman({ privateKey: ephemeral.privateKey, publicKey: crypto.createPublicKey({ key: Buffer.concat([SPKI_X25519, pkX25519]), format: 'der', type: 'spki' }) });
+  const sharedSecret = crypto.createHash('sha3-256').update(Buffer.concat([mlkem.sharedKey, ssX25519, ctX25519, pkX25519, XWING_LABEL])).digest();
+  const enc = Buffer.concat([mlkem.ciphertext, ctX25519]);
+  const hpke = setupReceiver({ id: xwing.id, decapsulate: () => sharedSecret }, 2, receiver, enc, info);
 
   const fileMap: [string, Buffer][] = Object.entries(files).map(([name, key]) => [name, grant(`fil_${name}`, key)]);
   const pairs: [string, Buffer][] = [
@@ -84,7 +118,7 @@ export function build(options: BuildOptions = {}): Built {
 
   const statement = map([
     ['v', uint(2)],
-    ['suite', text(SUITE_CLASSIC)],
+    ['suite', text(SUITE_HYBRID)],
     ['request_id', text(ids.requestId)],
     ['business_id', text(ids.businessId)],
     ['customer_id', text(ids.customerId)],
@@ -94,10 +128,10 @@ export function build(options: BuildOptions = {}): Built {
     ['commit', bytes(commit)],
     ['ct', bytes(ct)],
   ]);
-  const sig = crypto.sign(null, Buffer.concat([Buffer.from('cdv/v1/sig-disclosure'), Buffer.from([0]), statement]), signing.privateKey);
+  const sig = signHybrid(signKeys, statement);
   const envelope = {
     v: 2,
-    suite: SUITE_CLASSIC,
+    suite: SUITE_HYBRID,
     request_id: ids.requestId,
     business_id: ids.businessId,
     customer_id: ids.customerId,
@@ -107,8 +141,8 @@ export function build(options: BuildOptions = {}): Built {
     ct: ct.toString('base64url'),
     sig: sig.toString('base64url'),
   };
-  const want: Expected = { ...ids, keys: Object.keys(keys), files: Object.keys(files), signKey, suite: SUITE_CLASSIC, privateKey: receiver };
-  return { envelope, want, sealed: { enc: encOut, info, aad, ciphertext: ct, commit } };
+  const want: Expected = { ...ids, keys: Object.keys(keys), files: Object.keys(files), signKey, suite: SUITE_HYBRID, privateKey: receiver };
+  return { envelope, want, statement, signKeys, sealed: { enc: encOut, info, aad, ciphertext: ct, commit } };
 }
 
 /** Writes the same bytes with other trailing bits in the last character: base64url that is not the one canonical text. */

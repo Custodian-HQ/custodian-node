@@ -1,6 +1,6 @@
 // HPKE (RFC 9180, base mode), receiver side only, built on node:crypto and nothing else.
-// Two KEMs: DHKEM(X25519, HKDF-SHA256), id 0x0020, and X-Wing (ML-KEM-768 with X25519), id 0x647a, from
-// draft-ietf-hpke-pq. X-Wing needs Node 24.15 or later, which has ML-KEM and importing a key from its seed.
+// One KEM: X-Wing (ML-KEM-768 with X25519), id 0x647a, from draft-ietf-hpke-pq. It needs Node 24.15 or later, which has ML-KEM
+// and importing a key from its seed.
 // The key commitment is checked in disclosure.ts. It is checked against the shared fixtures in test/.
 import crypto from 'node:crypto';
 
@@ -9,11 +9,7 @@ const X25519_SPKI = Buffer.from('302a300506032b656e032100', 'hex');
 const XWING_LABEL = Buffer.from('5c2e2f2f5e5c', 'hex'); // \.//^\
 const XWING_CT_ML_KEM = 1088;
 
-const KEM_X25519 = 0x0020;
 const KEM_XWING = 0x647a;
-
-/** Whether this Node can do ML-KEM, so the hybrid suite works. */
-export const hybridSupported: boolean = typeof crypto.encapsulate === 'function';
 
 export interface Kem {
   readonly id: number;
@@ -53,19 +49,9 @@ function x25519(secret: Buffer, peerPublic: Buffer): Buffer {
   return crypto.diffieHellman({ privateKey, publicKey });
 }
 
-export function x25519PublicKey(secret: Buffer): Buffer {
+function x25519PublicKey(secret: Buffer): Buffer {
   return crypto.createPublicKey(x25519PrivateKey(secret)).export({ format: 'der', type: 'spki' }).subarray(-32);
 }
-
-export const dhkemX25519: Kem = {
-  id: KEM_X25519,
-  decapsulate(privateKey, enc) {
-    const suite = Buffer.concat([Buffer.from('KEM'), u16(KEM_X25519)]);
-    const dh = x25519(privateKey, enc);
-    const context = Buffer.concat([enc, x25519PublicKey(privateKey)]);
-    return labeledExpand(suite, labeledExtract(suite, Buffer.alloc(0), 'eae_prk', dh), 'shared_secret', context, 32);
-  },
-};
 
 /** The X-Wing private key is a 32-byte seed. SHAKE256 expands it to the ML-KEM seed and the X25519 key. */
 function expandXWingSeed(seed: Buffer): { mlkemSeed: Buffer; x25519Secret: Buffer } {
@@ -74,6 +60,7 @@ function expandXWingSeed(seed: Buffer): { mlkemSeed: Buffer; x25519Secret: Buffe
 }
 
 function mlkemKey(mlkemSeed: Buffer): crypto.KeyObject {
+  if (typeof crypto.encapsulate !== 'function') throw new Error('custodian: this Node has no ML-KEM; use Node 24.15 or later');
   return crypto.createPrivateKey({ key: mlkemSeed, format: 'raw-seed', asymmetricKeyType: 'ml-kem-768' });
 }
 
