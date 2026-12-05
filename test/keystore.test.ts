@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { EnvelopeError, hybridSupported, KeyStoreError, MemoryKeyStore, observe, observeEvent, openEnvelopeFor, SUITE_HYBRID, type Expected, type KeyStore } from '../src/index.js';
+import { EnvelopeError, KeyStoreError, MemoryKeyStore, observe, observeEvent, openEnvelopeFor, type Expected, type KeyStore } from '../src/index.js';
 import { nonCanonical } from './envelope-builder.js';
 import { fixture } from './fixture.js';
 
@@ -19,6 +19,7 @@ const cases = fixture<{ cases: Case[] }>('disclosure-envelope.json').cases;
 const want = (c: Case): Omit<Expected, 'signKey'> => ({
   requestId: c.request_id, businessId: c.business_id, customerId: c.customer_id, kid: c.kid, keys: c.keys ?? [], files: c.files ?? [], suite: c.suite as Expected['suite'], privateKey: Buffer.from(c.business_private_key_hex, 'hex'),
 });
+const hybridKey = (fill: number): Buffer => Buffer.concat([Buffer.from([1]), Buffer.alloc(1984, fill)]);
 const enrolled = (id: string, key: Buffer) => ({ type: 'customer.enrolled', data: { object: { id, livemode: true, vault_sign_key: key.toString('base64url'), mk_epoch: 1 } } });
 const codeOf = async (run: () => Promise<unknown>): Promise<string> => {
   try {
@@ -39,14 +40,11 @@ describe('the key store', () => {
     expect(Object.keys(opened.files).sort()).toEqual([...(c.files ?? [])].sort());
   };
   const name = 'opens the envelope for $suite with the key the webhook gave, and refuses without it';
-  const supported = cases.filter((c) => c.suite !== SUITE_HYBRID || hybridSupported);
-  const unsupported = cases.filter((c) => !supported.includes(c));
-  it.each(supported)(name, opensWithTheWebhookKey);
-  if (unsupported.length > 0) it.skip.each(unsupported)(name, opensWithTheWebhookKey);
+  it.each(cases)(name, opensWithTheWebhookKey);
 
   it('refuses another key for a known customer until a reset or a deletion', async () => {
-    const a = Buffer.alloc(32);
-    const b = Buffer.alloc(32, 1);
+    const a = hybridKey(0);
+    const b = hybridKey(1);
     for (const kind of ['customer.reset', 'customer.deleted']) {
       const store = new MemoryKeyStore();
       await observe(store, enrolled('cus_1', a));
@@ -60,8 +58,8 @@ describe('the key store', () => {
   });
 
   it('keeps the pinned key after a request for a reset', async () => {
-    const a = Buffer.alloc(32);
-    const b = Buffer.alloc(32, 1);
+    const a = hybridKey(0);
+    const b = hybridKey(1);
     const store = new MemoryKeyStore();
     await observe(store, enrolled('cus_1', a));
     await observe(store, { type: 'customer.reset_requested', data: { object: { id: 'cus_1' } } });
@@ -71,8 +69,8 @@ describe('the key store', () => {
 
   it('refuses a bad event and ignores other types', async () => {
     const store = new MemoryKeyStore();
-    const canonical = Buffer.alloc(32).toString('base64url');
-    for (const object of [{ vault_sign_key: 'AAAA' }, { id: 'cus_1', vault_sign_key: Buffer.alloc(31).toString('base64url') }, { id: 'cus_1', vault_sign_key: '!!' }, { id: 'cus_1', vault_sign_key: nonCanonical(canonical) }, { id: 'cus_1', vault_sign_key: '' }, null]) {
+    const canonical = hybridKey(0).toString('base64url');
+    for (const object of [{ vault_sign_key: 'AAAA' }, { id: 'cus_1', vault_sign_key: hybridKey(0).subarray(0, 1984).toString('base64url') }, { id: 'cus_1', vault_sign_key: Buffer.alloc(32).toString('base64url') }, { id: 'cus_1', vault_sign_key: Buffer.concat([Buffer.from([2]), Buffer.alloc(1984)]).toString('base64url') }, { id: 'cus_1', vault_sign_key: '!!' }, { id: 'cus_1', vault_sign_key: nonCanonical(canonical) }, { id: 'cus_1', vault_sign_key: '' }, null]) {
       expect(await codeOf(() => observe(store, { type: 'customer.enrolled', data: { object } }))).toBe('format');
     }
     await observe(store, { type: 'record.created', data: { object: {} } });
@@ -82,7 +80,7 @@ describe('the key store', () => {
   it('refuses an envelope signed by another key', async () => {
     const c = cases[0]!;
     const store = new MemoryKeyStore();
-    await observe(store, enrolled(c.customer_id, Buffer.alloc(32)));
+    await observe(store, enrolled(c.customer_id, hybridKey(0)));
     expect(await codeOf(() => openEnvelopeFor(store, c.envelope, want(c)))).toBe('signature');
   });
 });
@@ -116,8 +114,8 @@ class SlowStore implements KeyStore {
 
 
 describe('two events at once for one customer', () => {
-  const a = Buffer.alloc(32, 1);
-  const b = Buffer.alloc(32, 2);
+  const a = hybridKey(1);
+  const b = hybridKey(2);
   const oneWins = (results: PromiseSettledResult<void>[]): void => {
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
@@ -157,8 +155,8 @@ describe('two events at once for one customer', () => {
 });
 
 describe('observeEvent', () => {
-  const A = Buffer.alloc(32);
-  const B = Buffer.alloc(32, 1);
+  const A = hybridKey(0);
+  const B = hybridKey(1);
   const enrol = (key: Buffer, created: number) => ({ ...enrolled('cus_1', key), created });
   const gone = (type: string, created: number) => ({ type, created, data: { object: { id: 'cus_1' } } });
   const yes = { approveReset: () => true };
@@ -246,6 +244,16 @@ describe('observeEvent', () => {
     expect(await codeOf(() => observeEvent(store, gone('customer.reset', 10), { approveReset: approve }))).toBe('stale_event');
     expect(approve).not.toHaveBeenCalled();
     expect(store.get('cus_1')?.equals(A)).toBe(true);
+  });
+});
+
+describe('observe and a key that cannot be used', () => {
+  it('does not keep a key whose id is not 1, or one with the wrong length', async () => {
+    const store = new MemoryKeyStore();
+    for (const key of [Buffer.concat([Buffer.from([2]), Buffer.alloc(1984)]), Buffer.alloc(1985), hybridKey(0).subarray(0, 1984)]) {
+      expect(await codeOf(() => observe(store, enrolled('cus_1', key)))).toBe('format');
+    }
+    expect(store.get('cus_1')).toBeUndefined();
   });
 });
 

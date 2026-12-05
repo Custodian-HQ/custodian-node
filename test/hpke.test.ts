@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { SUITE_CLASSIC, SUITE_HYBRID, defaultSuite, fingerprint, generateKey, open, type Sealed, type Suite } from '../src/disclosure.js';
-import { hybridSupported, setupReceiver, xwing, type AeadId } from '../src/hpke.js';
+import { SUITE_HYBRID, fingerprint, generateKey, open, type Sealed, type Suite } from '../src/disclosure.js';
+import { setupReceiver, xwing, type AeadId } from '../src/hpke.js';
 import { build } from './envelope-builder.js';
 import { fixture } from './fixture.js';
 
 const hex = (s: string): Buffer => Buffer.from(s, 'hex');
-const hybrid = hybridSupported ? it : it.skip;
 const AUTHENTICATION = /authenticate/;
 
 describe('X-Wing against the published vector', () => {
@@ -14,7 +13,7 @@ describe('X-Wing against the published vector', () => {
     encryptions: { aad: string; ct: string; pt: string }[];
     exports: { exporter_context: string; L: number; exported_value: string }[];
   }
-  hybrid('derives the public key, the secret, the key, every message and every export', () => {
+  it('derives the public key, the secret, the key, every message and every export', () => {
     const v = fixture<Vector>('hpke-xwing-vector.json');
     expect(xwing.publicKey(hex(v.skRm)).equals(hex(v.pkRm))).toBe(true);
     const receiver = setupReceiver(xwing, v.aead_id as AeadId, hex(v.skRm), hex(v.enc), hex(v.info));
@@ -30,11 +29,11 @@ describe('disclosures sealed by custodian-device-crypto', () => {
   const sample = fixture<Sample>('hpke-xwing-aes256gcm-sample.json');
   const sealed = (): Sealed => ({ enc: hex(sample.Enc), info: hex(sample.Info), aad: hex(sample.Aad), ciphertext: hex(sample.Ct), commit: hex(sample.Commit) });
 
-  hybrid('opens', () => {
+  it('opens', () => {
     expect(open(sample.suite, hex(sample.SkR), sealed()).equals(hex(sample.Pt))).toBe(true);
   });
 
-  hybrid('refuses a wrong commitment, a changed ciphertext and a wrong aad', () => {
+  it('refuses a wrong commitment, a changed ciphertext and a wrong aad', () => {
     const wrongCommit = sealed();
     wrongCommit.commit = Buffer.from(wrongCommit.commit);
     wrongCommit.commit[0]! ^= 1;
@@ -55,51 +54,50 @@ describe('disclosures sealed by custodian-device-crypto', () => {
   });
 });
 
-// The classic suite works on every supported Node, so these always run.
-describe('opening with the classic suite', () => {
+describe('opening a message sealed in the test builder', () => {
   const { sealed, want } = build();
   const copy = (): Sealed => ({ enc: Buffer.from(sealed.enc), info: Buffer.from(sealed.info), aad: Buffer.from(sealed.aad), ciphertext: Buffer.from(sealed.ciphertext), commit: Buffer.from(sealed.commit) });
 
   it('opens a message that is not changed', () => {
-    expect(open(SUITE_CLASSIC, want.privateKey, copy()).length).toBeGreaterThan(0);
+    expect(open(SUITE_HYBRID, want.privateKey, copy()).length).toBeGreaterThan(0);
   });
 
   it('refuses a changed ciphertext, a cut ciphertext and another aad, with an authentication error', () => {
     const changed = copy();
     changed.ciphertext[0]! ^= 1;
-    expect(() => open(SUITE_CLASSIC, want.privateKey, changed)).toThrow(AUTHENTICATION);
+    expect(() => open(SUITE_HYBRID, want.privateKey, changed)).toThrow(AUTHENTICATION);
     const cut = copy();
     cut.ciphertext = cut.ciphertext.subarray(0, -1);
-    expect(() => open(SUITE_CLASSIC, want.privateKey, cut)).toThrow(AUTHENTICATION);
-    expect(() => open(SUITE_CLASSIC, want.privateKey, { ...copy(), aad: Buffer.from('other') })).toThrow(AUTHENTICATION);
+    expect(() => open(SUITE_HYBRID, want.privateKey, cut)).toThrow(AUTHENTICATION);
+    expect(() => open(SUITE_HYBRID, want.privateKey, { ...copy(), aad: Buffer.from('other') })).toThrow(AUTHENTICATION);
   });
 
   it('refuses a changed enc, another private key and a changed commitment, with a commitment error', () => {
     const enc = copy();
     enc.enc[0]! ^= 1;
-    expect(() => open(SUITE_CLASSIC, want.privateKey, enc)).toThrow('key commitment does not match');
-    expect(() => open(SUITE_CLASSIC, generateKey(SUITE_CLASSIC).privateKey, copy())).toThrow('key commitment does not match');
+    expect(() => open(SUITE_HYBRID, want.privateKey, enc)).toThrow('key commitment does not match');
+    expect(() => open(SUITE_HYBRID, generateKey().privateKey, copy())).toThrow('key commitment does not match');
     const commit = copy();
     commit.commit[0]! ^= 1;
-    expect(() => open(SUITE_CLASSIC, want.privateKey, commit)).toThrow('key commitment does not match');
-    expect(() => open(SUITE_CLASSIC, want.privateKey, { ...copy(), commit: Buffer.alloc(31) })).toThrow('key commitment does not match');
+    expect(() => open(SUITE_HYBRID, want.privateKey, commit)).toThrow('key commitment does not match');
+    expect(() => open(SUITE_HYBRID, want.privateKey, { ...copy(), commit: Buffer.alloc(31) })).toThrow('key commitment does not match');
   });
 });
 
 describe('keys', () => {
-  it('picks the suite this Node can do', () => {
-    expect(defaultSuite()).toBe(hybridSupported ? SUITE_HYBRID : SUITE_CLASSIC);
-  });
-
-  it('makes classic keys with a 32-byte public key', () => {
-    const key = generateKey(SUITE_CLASSIC);
-    expect(key.publicKey).toHaveLength(32);
-  });
-
-  hybrid('makes hybrid keys with a 1,216-byte public key', () => {
-    const key = generateKey(SUITE_HYBRID);
+  it('makes keys with a 32-byte seed and a 1,216-byte public key', () => {
+    const key = generateKey();
+    expect(key.suite).toBe(SUITE_HYBRID);
     expect(key.privateKey).toHaveLength(32);
     expect(key.publicKey).toHaveLength(1216);
+  });
+
+  it('refuses the classic suite and any other name', () => {
+    const key = generateKey();
+    for (const name of ['cdv1-x25519-hkdf256-aes256gcm', 'other']) {
+      expect(() => fingerprint(name as Suite, key.publicKey)).toThrow('unknown suite');
+      expect(() => open(name as Suite, key.privateKey, build().sealed)).toThrow('unknown suite');
+    }
   });
 });
 

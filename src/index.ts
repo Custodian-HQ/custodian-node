@@ -1,6 +1,5 @@
 export { APIError, Client, DEFAULT_BASE_URL, type ClientOptions, type RequestOptions } from './client.js';
-export { SUITE_CLASSIC, SUITE_HYBRID, defaultSuite, fingerprint, generateKey, open, type DisclosureKey, type Sealed, type Suite } from './disclosure.js';
-export { hybridSupported } from './hpke.js';
+export { SUITE_HYBRID, fingerprint, generateKey, open, type DisclosureKey, type Sealed, type Suite } from './disclosure.js';
 export { approveUrl, parseReturn } from './return.js';
 export { EnvelopeError, openEnvelope, type EnvelopeErrorCode, type Expected, type FileGrant, type Opened } from './envelope.js';
 export { FileError, openFile, receiveFile, type FileContext, type FileErrorCode } from './file.js';

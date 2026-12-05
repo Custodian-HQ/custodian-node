@@ -4,7 +4,8 @@
 // the key commitment; then that the sealed content names the same request and holds exactly the keys that were asked for.
 import crypto from 'node:crypto';
 import { decodeBase64Url } from './base64url.js';
-import { fingerprint, open as openSealed, publicKeyOf, SUITE_CLASSIC, SUITE_HYBRID, type Suite } from './disclosure.js';
+import { fingerprint, open as openSealed, publicKeyOf, SUITE_HYBRID, type Suite } from './disclosure.js';
+import { SignKeyError, verifyHybrid } from './hybridsig.js';
 
 export type EnvelopeErrorCode = 'format' | 'request' | 'business' | 'customer' | 'key' | 'signature' | 'payload';
 
@@ -30,7 +31,7 @@ export interface Expected {
   keys: string[];
   /** The file key names you asked for. The envelope must hold exactly these. Leave it out if you asked for no file. */
   files?: string[];
-  /** The customer's public vault-sign key, 32 bytes. Use the one you kept from the customer.enrolled webhook. */
+  /** The customer's public vault-sign key: the hybrid Ed25519 + ML-DSA-65 key, 1,985 bytes (algorithm id 0x01 first). Use the one you kept from the customer.enrolled webhook. */
   signKey: Buffer;
   suite: Suite;
   /** Your disclosure private key. */
@@ -59,7 +60,6 @@ export interface Opened {
 const ENVELOPE_FIELDS = ['v', 'suite', 'request_id', 'business_id', 'customer_id', 'kid', 'enc', 'commit', 'ct', 'sig'];
 const SIGNATURE_LABEL = Buffer.from('cdv/v1/sig-disclosure');
 const INFO_LABEL = Buffer.from('cdv/v1/disclosure');
-const SPKI_ED25519 = Buffer.from('302a300506032b6570032100', 'hex');
 /** The key id of every file key: the first 8 bytes of SHA-256("cdv/v1/file-key"). Not exported from the package. */
 export const FILE_KEY_ID = crypto.createHash('sha256').update('cdv/v1/file-key').digest().subarray(0, 8);
 
@@ -193,7 +193,7 @@ export function openEnvelope(raw: string | Buffer | Record<string, unknown>, wan
   if (w['request_id'] !== want.requestId) throw new EnvelopeError('request', 'the envelope is for another request');
   if (w['business_id'] !== want.businessId) throw new EnvelopeError('business', 'the envelope is for another business');
   if (w['customer_id'] !== want.customerId) throw new EnvelopeError('customer', 'the envelope is for another customer');
-  if (w['kid'] !== want.kid || w['suite'] !== want.suite || (want.suite !== SUITE_HYBRID && want.suite !== SUITE_CLASSIC)) throw new EnvelopeError('key', 'the envelope was sealed to another key');
+  if (w['kid'] !== want.kid || w['suite'] !== want.suite || want.suite !== SUITE_HYBRID) throw new EnvelopeError('key', 'the envelope was sealed to another key');
 
   // The key is named from your own private key, so an envelope sealed to any other key fails the signature below.
   let rk: string;
@@ -204,10 +204,13 @@ export function openEnvelope(raw: string | Buffer | Record<string, unknown>, wan
   }
   const t = (name: string): [Buffer, Buffer] => [text(name), text(w[name] as string)];
   const statement = encodeMap([[text('v'), head(0, 2)], t('suite'), t('request_id'), t('business_id'), t('customer_id'), t('kid'), [text('rk'), text(rk)], [text('enc'), bytes(enc)], [text('commit'), bytes(commit)], [text('ct'), bytes(ct)]]);
-  let signed = false;
-  if (want.signKey.length === 32 && sig.length === 64) {
-    const publicKey = crypto.createPublicKey({ key: Buffer.concat([SPKI_ED25519, want.signKey]), format: 'der', type: 'spki' });
-    signed = crypto.verify(null, Buffer.concat([SIGNATURE_LABEL, Buffer.from([0]), statement]), publicKey, sig);
+  let signed: boolean;
+  try {
+    signed = verifyHybrid(want.signKey, SIGNATURE_LABEL, statement, sig);
+  } catch (error) {
+    // A bad pinned key is a key fault, as in the Go SDK; only a fault in `sig` is a signature fault.
+    if (error instanceof SignKeyError) throw new EnvelopeError('key', error.message);
+    throw error;
   }
   if (!signed) throw new EnvelopeError('signature', 'the signature does not check');
 

@@ -12,7 +12,7 @@ make a customer, send them to the vault, hear what happened, and ask to see a va
 
 - You need a Custodian account and an API key. Start with a **test** key. Test mode never touches real customer data.
 - Use this library **on your server only**. Never put your API key in a browser or in a mobile app.
-- You need **Node 24.15 or later**.
+- You need **Node 24.15 or later**. It has the ML-KEM and ML-DSA that the library uses. The library stops with a clear error on a Node that does not.
 
 ## The journey
 
@@ -164,7 +164,7 @@ app.post('/webhooks/custodian', express.raw({ type: 'application/json' }), async
 });
 ```
 
-**Why `observeEvent` matters.** When a customer enrols, the event holds their **signing key**. Keep it.
+**Why `observeEvent` matters.** When a customer enrols, the event holds their **signing key**. It is a hybrid Ed25519 and ML-DSA-65 key (1,985 bytes). Keep it. A key of another size or algorithm is refused, and the error text says which.
 Later you use it to prove that data really came from this customer.
 If a later event names a different key, `observeEvent` throws a `KeyStoreError` with the code `key_changed`. Do not trust the new key. Find out why it changed before you go on.
 
@@ -293,9 +293,10 @@ try {
 | `key_changed` | An event names a different key than the one you kept. Do not trust the new key. Find out why it changed before you go on. |
 | `reset_not_approved` | A `customer.reset` or `customer.deleted` event did not erase the key, because `approveReset` is not set or said no. |
 | `stale_event` | The event is older than one already handled for this customer. Nothing changed. Acknowledge it. |
-| `signature` | The customer's key did not sign this envelope, or the envelope was sealed to a key that is not your disclosure key. |
-| `request`, `business`, `customer`, `key` | The envelope is for something else than you asked. |
-| `format`, `payload` | The envelope is damaged, or its content is not what the customer approved. |
+| `signature` | The customer's key did not sign this envelope with both halves (Ed25519 and ML-DSA-65), the signature is not hybrid, or the envelope was sealed to a key that is not your disclosure key. |
+| `key` | Either the envelope is for another disclosure key, or the customer signing key you kept is damaged: "the signing key is not valid: expected a 1,985-byte Ed25519 + ML-DSA-65 key", for a key of the wrong length or a bad key, or "the signing key uses an unsupported algorithm: only Ed25519 + ML-DSA-65 is supported", for a key that is not Ed25519 + ML-DSA-65. The signing key is a 1,985-byte hybrid key. |
+| `request`, `business`, `customer` | The envelope is for something else than you asked. |
+| `format`, `payload` | The envelope is damaged (or `observe` was given a signing key that is not valid), or its content is not what the customer approved. |
 
 ### Receive a file
 
