@@ -3,11 +3,13 @@ on:
   push:
     branches: [dev, main]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   check:
+    if: github.event.action != 'closed'
     name: check (${{ matrix.name }})
     runs-on: ubuntu-latest
     strategy:
